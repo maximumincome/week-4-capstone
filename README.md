@@ -4,6 +4,7 @@ Week 4 Capstone: Containerize, Compose, and Ship a Two-Container App
 
 Overview
 FreshCart is a small grocery storefront and checkout API that was containerized using Docker and Docker Compose. The project demonstrates multi-stage Docker builds, Docker layer caching, container networking, persistent PostgreSQL storage, non-root containers, and vulnerability scanning with Trivy.
+
 Architecture
 The application consists of three services:
 •	Storefront — a Vite-built static frontend served by Nginx.
@@ -46,6 +47,7 @@ COPY --from=builder /app/dist ./dist
 USER node
 CMD ["node", "dist/index.js"]
 The TypeScript source, development dependencies, tsx, TypeScript compiler, and other build tooling are deliberately left out of the production image.
+
 Storefront
 FROM node:20-alpine AS builder
 
@@ -60,6 +62,7 @@ FROM nginx:alpine AS production
 COPY --from=builder /app/dist /usr/share/nginx/html
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
 The storefront build produces static assets which are served by the minimal Nginx runtime image.
+
 Layer Ordering and Build Cache
 The Dockerfiles copy package manifests before application source code. This separates the dependency installation layer from the source-code layer.
 COPY package*.json ./
