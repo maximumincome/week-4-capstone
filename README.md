@@ -1,57 +1,121 @@
-# FreshCart
+FreshCart — README / Project Documentation
 
-FreshCart is a small grocery-delivery app you'll build on throughout this program. It's not a finished product — it's the same working codebase you'll containerize, provision infrastructure for, ship through a pipeline, orchestrate, and monitor as the course goes on. Same app, every week, so the work compounds instead of starting over each time.
+Week 4 Capstone: Containerize, Compose, and Ship a Two-Container App
 
-## What's actually here
+Overview
+FreshCart is a small grocery storefront and checkout API that was containerized using Docker and Docker Compose. The project demonstrates multi-stage Docker builds, Docker layer caching, container networking, persistent PostgreSQL storage, non-root containers, and vulnerability scanning with Trivy.
+Architecture
+The application consists of three services:
+•	Storefront — a Vite-built static frontend served by Nginx.
+•	Checkout API — a Node.js/TypeScript API providing products and order functionality.
+•	PostgreSQL — the application database, initialized with checkout-api/db/init.sql.
 
-Two services and a database:
 
-- **`checkout-api/`** — an Express + TypeScript API backed by Postgres. Lists products, handles search, and places orders.
-- **`storefront/`** — a static site (Vite + TypeScript, no framework) that calls the checkout API. Builds to plain HTML/CSS/JS.
-- **Postgres** — not included in this repo. You'll stand it up yourself, in whatever way each week's lesson asks for.
+The services communicate through a Docker Compose network:
+Browser
+   |
+   v
+Storefront :8080
+   |
+   v
+Checkout API :3000
+   |
+   v
+PostgreSQL :5432
 
-Neither service ships with a Dockerfile, a `docker-compose.yml`, or any infrastructure code. That's intentional — writing those *is* the assignment in the weeks that need them.
+The architecture diagram is included in docs/diagrams/freshcart-container-topology.png.
+Multi-Stage Builds
+Both application images use multi-stage builds. The build stages contain the tooling needed to install dependencies and compile the applications. The production stages contain only what is required to run them.
 
-## Running it locally, before any of that
+Checkout API
+FROM node:22-alpine AS builder
 
-You'll need a Postgres database reachable from your machine, and Node.js 20+.
+COPY package*.json ./
+RUN npm ci
 
-**checkout-api**
-```
-cd checkout-api
-cp .env.example .env      # edit DATABASE_URL to point at your Postgres
-npm install
-npm run dev                # tsx watch, restarts on save
-```
-Load `db/init.sql` into your database once, however you'd normally run a `.sql` file against Postgres — it creates the schema and seeds about 15 products. (If you're loading it into a container's Postgres, note that this file is written to work automatically if placed in Postgres's official `/docker-entrypoint-initdb.d/` — worth knowing before Week 4.)
+COPY . .
+RUN npm run build
 
-Once it's running: `curl localhost:3000/healthz` should return `{"status":"ok"}`, and `curl localhost:3000/api/products` should return the seeded list.
+FROM node:22-alpine AS production
 
-**storefront**
-```
-cd storefront
-npm install
-npm run dev
-```
-Vite's dev server proxies `/api` to `localhost:3000` automatically (see `vite.config.ts`) — open the URL it prints, and you should see a product grid you can actually buy from.
+COPY package*.json ./
+RUN npm ci --omit=dev
 
-## API reference
+COPY --from=builder /app/dist ./dist
 
-| Method | Path | Does |
-|---|---|---|
-| GET | `/healthz` | Checks the API can reach the database. |
-| GET | `/api/products` | Lists all products. Add `?search=term` to filter by name. |
-| GET | `/api/products/:id` | One product. |
-| POST | `/api/orders` | `{ customerName, customerEmail, items: [{ productId, quantity }] }`. Validates stock, records the order transactionally. |
-| GET | `/api/orders/:id` | An order and its line items. |
+USER node
+CMD ["node", "dist/index.js"]
+The TypeScript source, development dependencies, tsx, TypeScript compiler, and other build tooling are deliberately left out of the production image.
+Storefront
+FROM node:20-alpine AS builder
 
-## What you'll do to this app, week by week
+COPY package*.json ./
+RUN npm ci
 
-- **Week 4 (Docker):** write a multi-stage Dockerfile for each service (non-root, minimal base image), and a `docker-compose.yml` that runs both alongside Postgres on a shared network, with the database's data in a named volume.
-- **Week 5 (Terraform):** provision real cloud infrastructure for it — a VPC, a private backend, a load balancer, and either a real static-site deployment or a container running your Week 4 image.
-- **Weeks 6–8:** CI/CD, Kubernetes, and observability build directly on whatever you produced in Weeks 4 and 5. Details land with those weeks' content.
+COPY . .
+RUN npm run build
 
-## Environment variables
+FROM nginx:alpine AS production
 
-**checkout-api** (`.env.example`): `DATABASE_URL`, `PORT`.
-**storefront** (`.env.example`): `VITE_API_BASE_URL` — leave unset for local dev (the Vite proxy handles it); set it for a production build where the storefront is deployed separately from the API.
+COPY --from=builder /app/dist /usr/share/nginx/html
+COPY nginx/nginx.conf /etc/nginx/nginx.conf
+The storefront build produces static assets which are served by the minimal Nginx runtime image.
+Layer Ordering and Build Cache
+The Dockerfiles copy package manifests before application source code. This separates the dependency installation layer from the source-code layer.
+COPY package*.json ./
+RUN npm ci
+
+COPY . .
+RUN npm run build
+When application code changes but package.json or package-lock.json does not, Docker can reuse the dependency installation layer instead of reinstalling dependencies.
+Docker Compose
+docker-compose.yml runs the storefront, checkout API, and PostgreSQL together. The checkout API receives DATABASE_URL pointing at the Compose service name postgres, so it does not depend on a hard-coded host address.
+
+services:
+  postgres:
+    image: postgres:16
+    volumes:
+      - ./checkout-api/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - freshcart-postgres-data:/var/lib/postgresql/data
+
+  checkout-api:
+    build:
+      context: ./checkout-api
+    environment:
+      DATABASE_URL: postgres://freshcart:freshcart@postgres:5432/freshcart
+      PORT: 3000
+
+  storefront:
+    build:
+      context: ./storefront
+    ports:
+      - "8080:8080"
+
+volumes:
+  freshcart-postgres-data:
+The PostgreSQL data directory uses a named volume because database state must survive container recreation. The init.sql file is mounted read-only and is used to initialize the database.
+
+Security Decisions
+Non-root execution
+The checkout API explicitly switches to the built-in node user with USER node. The storefront Nginx image was also configured to operate without root privileges. Running application processes as non-root reduces the impact of a successful container compromise.
+
+Minimal runtime images
+Alpine-based runtime images were used to reduce unnecessary packages and the runtime attack surface.
+
+Production dependencies only
+RUN npm ci --omit=dev
+Development dependencies are not installed in the checkout API production stage.
+
+Vulnerability Scanning
+The final checkout API image was scanned with Trivy. The initial scan reported several findings, including a CRITICAL vulnerability in tar 7.5.11. The image was rebuilt after addressing the runtime dependency issue and rescanned.
+
+The later scan for freshcart-checkout-api:3.0.3 reported:
+Alpine OS: Total 0 (HIGH: 0, CRITICAL: 0)
+The Node.js dependency scan still reported three HIGH findings involving brace-expansion and ip-address. These remaining findings were documented rather than claiming that the image was completely vulnerability-free.
+
+Registry
+The checkout API image was tagged with a real version rather than latest and pushed to Docker Hub.
+maximumincome/freshcart-checkout-api:3.0.3
+
+Portfolio Lessons
+The project demonstrated that containerization is more than putting an application inside a Docker image. The Dockerfile determines what enters the image, how layers are cached, which tools remain at runtime, which user executes the application, and how the application communicates with other services. The most important lessons were multi-stage builds, layer ordering, non-root execution, persistent database storage, Compose networking, and scanning the final image rather than relying only on source-level checks.
